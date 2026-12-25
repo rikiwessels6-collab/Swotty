@@ -6,13 +6,12 @@ import UserNotifications
 // 2. A one-off reminder at the user's reminder time when notes are
 //    waiting to be reviewed (re-planned every time the notes change).
 // Both are off until switched on in Settings.
+// They're scheduled together with every other reminder by
+// NotificationPlan / NotificationSync, which keep within iOS's limit.
 enum ClassReminders {
     static let classEnabledKey = "classRemindersEnabled"
     static let classMinutesKey = "classReminderMinutes"
     static let reviewEnabledKey = "reviewRemindersEnabled"
-
-    private static let lessonPrefix = "lesson-"
-    private static let reviewID = "reviewNotes"
 
     static var classRemindersOn: Bool {
         UserDefaults.standard.bool(forKey: classEnabledKey)
@@ -50,8 +49,6 @@ enum ClassReminders {
         return calendar.date(byAdding: .day, value: 1, to: today) ?? today
     }
 
-    // ---- Scheduling ----
-
     // One reminder due at a specific moment.
     struct UpcomingReminder: Equatable {
         let lesson: Lesson
@@ -85,85 +82,5 @@ enum ClassReminders {
             }
         }
         return Array(result.sorted { $0.fireDate < $1.fireDate }.prefix(limit))
-    }
-
-    private static func content(for lesson: Lesson, subjects: [Subject], minutes: Int) -> UNMutableNotificationContent {
-        let name = subjects.first { $0.id == lesson.subjectID }?.name ?? "Class"
-        let content = UNMutableNotificationContent()
-        content.title = "\(name) in \(minutes) minutes"
-        content.body = lesson.details.isEmpty
-            ? "Starts at \(Lesson.label(forMinutes: lesson.startMinutes))."
-            : "\(Lesson.label(forMinutes: lesson.startMinutes)) · \(lesson.details)"
-        content.sound = .default
-        return content
-    }
-
-    // Replaces all class reminders with ones matching the timetable.
-    static func rescheduleLessons(_ lessons: [Lesson], subjects: [Subject]) {
-        let center = UNUserNotificationCenter.current()
-        let enabled = classRemindersOn
-        let minutes = minutesBefore
-
-        let defaults = UserDefaults.standard
-        let twoWeek = defaults.integer(forKey: ScheduleSettings.weeksKey) == 2
-        let anchor = defaults.double(forKey: ScheduleSettings.weekAAnchorKey)
-        let weekStart = (defaults.object(forKey: ScheduleSettings.weekStartKey) as? Int) ?? 2
-
-        center.getPendingNotificationRequests { requests in
-            let old = requests.map { $0.identifier }.filter { $0.hasPrefix(lessonPrefix) }
-            center.removePendingNotificationRequests(withIdentifiers: old)
-            guard enabled else { return }
-
-            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-                guard granted else { return }
-
-                if twoWeek {
-                    // Dated reminders for the next two weeks, refreshed whenever the app opens.
-                    let upcoming = upcomingReminders(lessons: lessons, minutesBefore: minutes, twoWeek: true,
-                                                     anchor: anchor, weekStart: weekStart, from: Date())
-                    for item in upcoming {
-                        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute],
-                                                                    from: item.fireDate)
-                        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-                        let id = "\(lessonPrefix)\(item.lesson.id.uuidString)-\(Int(item.fireDate.timeIntervalSince1970))"
-                        center.add(UNNotificationRequest(identifier: id,
-                                                         content: content(for: item.lesson, subjects: subjects, minutes: minutes),
-                                                         trigger: trigger))
-                    }
-                } else {
-                    // Same every week: one repeating weekly reminder per lesson.
-                    for lesson in lessons {
-                        guard let parts = triggerComponents(for: lesson, minutesBefore: minutes) else { continue }
-                        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: true)
-                        center.add(UNNotificationRequest(identifier: lessonPrefix + lesson.id.uuidString,
-                                                         content: content(for: lesson, subjects: subjects, minutes: minutes),
-                                                         trigger: trigger))
-                    }
-                }
-            }
-        }
-    }
-
-    // Plans (or cancels) the "notes to review" reminder.
-    static func rescheduleReview(pendingCount: Int) {
-        let center = UNUserNotificationCenter.current()
-        center.removePendingNotificationRequests(withIdentifiers: [reviewID])
-        guard reviewRemindersOn, pendingCount > 0 else { return }
-
-        let fireDate = nextReviewFireDate(after: Date(), hour: ReminderScheduler.reminderHour)
-        let content = UNMutableNotificationContent()
-        content.title = "Notes to review"
-        content.body = pendingCount == 1
-            ? "You have 1 note to review."
-            : "You have \(pendingCount) notes to review."
-        content.sound = .default
-
-        let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-
-        center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-            guard granted else { return }
-            center.add(UNNotificationRequest(identifier: reviewID, content: content, trigger: trigger))
-        }
     }
 }

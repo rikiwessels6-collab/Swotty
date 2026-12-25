@@ -77,38 +77,6 @@ enum StudyReminders {
                                    body: "\(count) due this week. First up: \(first.title) on \(day).")
     }
 
-    // ---- Scheduling ----
-    static func reschedule(items: [Assessment], subjects: [Subject]) {
-        let defaults = UserDefaults.standard
-        let names: [String: String] = subjects.reduce(into: [:]) { $0[$1.id] = $1.name }
-        var planned: [PlannedNotification] = []
-        if defaults.bool(forKey: revisionKey) {
-            planned += revisionPlan(items: items,
-                                    subjectName: { names[$0] ?? "Your" },
-                                    hour: ReminderScheduler.reminderHour)
-        }
-        if defaults.bool(forKey: summaryKey), let summary = weeklySummary(items: items) {
-            planned.append(summary)
-        }
-
-        let center = UNUserNotificationCenter.current()
-        center.getPendingNotificationRequests { requests in
-            let old = requests.map { $0.identifier }.filter { $0.hasPrefix(prefix) }
-            center.removePendingNotificationRequests(withIdentifiers: old)
-            guard !planned.isEmpty else { return }
-            center.requestAuthorization(options: [.alert, .sound]) { granted, _ in
-                guard granted else { return }
-                for item in planned {
-                    let content = UNMutableNotificationContent()
-                    content.title = item.title
-                    content.body = item.body
-                    content.sound = .default
-                    let parts = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute],
-                                                                from: item.fireDate)
-                    let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-                    center.add(UNNotificationRequest(identifier: item.id, content: content, trigger: trigger))
-                }
-            }
-        }
-    }
+    // Scheduling: NotificationPlan picks these up with every other
+    // reminder, so the total stays within iOS's limit.
 }
