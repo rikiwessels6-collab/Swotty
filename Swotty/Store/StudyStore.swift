@@ -2,24 +2,31 @@ import SwiftUI
 
 // MARK: - The store (all data, saved automatically)
 final class StudyStore: ObservableObject {
+    // Any change re-plans the reminders (see replanNotifications).
     @Published var items: [Assessment] = [] {
-        didSet { save(items, key: itemsKey) }
+        didSet {
+            save(items, key: itemsKey)
+            replanNotifications()
+        }
     }
     @Published var subjects: [Subject] = Subject.defaults {
-        didSet { save(subjects, key: subjectsKey) }
+        didSet {
+            save(subjects, key: subjectsKey)
+            replanNotifications()
+        }
     }
 
     @Published var lessons: [Lesson] = [] {
         didSet {
             save(lessons, key: lessonsKey)
-            ClassReminders.rescheduleLessons(lessons, subjects: subjects)
+            replanNotifications()
         }
     }
 
     @Published var notes: [ClassNote] = [] {
         didSet {
             save(notes, key: notesKey)
-            ClassReminders.rescheduleReview(pendingCount: pendingReviewNotes.count)
+            replanNotifications()
         }
     }
 
@@ -46,7 +53,7 @@ final class StudyStore: ObservableObject {
             subjects.append(Subject.fallback)
         }
         upgradeSubjectsIfNeeded()
-        refreshClassReminders()
+        replanNotifications()
     }
 
     // Runs once to bring older saved subjects up to date
@@ -95,7 +102,6 @@ final class StudyStore: ObservableObject {
     }
 
     func delete(_ item: Assessment) {
-        ReminderScheduler.cancel(item)
         CalendarSync.shared.remove(item)
         items.removeAll { $0.id == item.id }
     }
@@ -122,23 +128,47 @@ final class StudyStore: ObservableObject {
         items.filter { $0.isCompleted }.forEach { delete($0) }
     }
 
-    // Updates the reminder and the calendar event for one item.
+    // Updates the calendar event for one item. (Its reminder is
+    // re-planned automatically because `items` changed.)
     private func refreshExtras(for id: UUID) {
         guard let i = index(of: id) else { return }
-        let item = items[i]
-        ReminderScheduler.schedule(item, subject: subject(for: item))
-        syncToCalendar(item)
+        syncToCalendar(items[i])
     }
 
+    // After the reminder time changes in Settings.
     func rescheduleAllReminders() {
-        items.forEach { ReminderScheduler.schedule($0, subject: subject(for: $0)) }
-        ClassReminders.rescheduleReview(pendingCount: pendingReviewNotes.count)
+        replanNotifications()
     }
 
-    // Re-plans class and review reminders (after a Settings change).
+    // After a class or review reminder setting changes.
     func refreshClassReminders() {
-        ClassReminders.rescheduleLessons(lessons, subjects: subjects)
-        ClassReminders.rescheduleReview(pendingCount: pendingReviewNotes.count)
+        replanNotifications()
+    }
+
+    // ---- Reminders ----
+    // iOS only keeps 64 waiting notifications per app, so all reminders are
+    // planned together (NotificationPlan) rather than one by one. Changes
+    // often come in bursts (a restore, demo data, several edits), so the
+    // plan is made a moment after the last one.
+    private var pendingReplan: DispatchWorkItem?
+
+    func replanNotifications() {
+        pendingReplan?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.applyNotificationPlan() }
+        pendingReplan = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+    }
+
+    private func applyNotificationPlan() {
+        let settings = NotificationPlan.Settings(
+            reminderHour: ReminderScheduler.reminderHour,
+            classRemindersOn: ClassReminders.classRemindersOn,
+            classMinutesBefore: ClassReminders.minutesBefore,
+            reviewRemindersOn: ClassReminders.reviewRemindersOn)
+        let plan = NotificationPlan.plan(items: items, subjects: subjects, lessons: lessons,
+                                         pendingReviewCount: pendingReviewNotes.count,
+                                         settings: settings, now: Date())
+        NotificationSync.apply(plan)
     }
 
     // ---- Calendar ----
@@ -179,9 +209,9 @@ final class StudyStore: ObservableObject {
     func updateSubject(_ subject: Subject) {
         guard let i = subjects.firstIndex(where: { $0.id == subject.id }) else { return }
         subjects[i] = subject
-        // Names may have changed, so refresh reminders and events.
+        // Names may have changed, so refresh calendar events.
+        // (Reminders are re-planned because `subjects` changed.)
         items.filter { $0.subjectID == subject.id }.forEach { refreshExtras(for: $0.id) }
-        ClassReminders.rescheduleLessons(lessons, subjects: subjects)
     }
 
     func deleteSubject(_ subject: Subject) {
@@ -226,8 +256,8 @@ final class StudyStore: ObservableObject {
 
     // Replaces everything with the backup's contents.
     func restore(from backup: BackupFile) {
-        // Clear out the current reminders and calendar events first.
-        items.forEach { ReminderScheduler.cancel($0) }
+        // Clear out the current calendar events first. (Reminders are
+        // re-planned automatically once the new data is in.)
         removeAllFromCalendar()
 
         var restoredSubjects = backup.subjects.isEmpty ? Subject.defaults : backup.subjects
@@ -246,7 +276,6 @@ final class StudyStore: ObservableObject {
             UserDefaults.standard.set(backup.studentName, forKey: "studentName")
         }
 
-        rescheduleAllReminders()
         syncAllToCalendar()
     }
 
