@@ -15,46 +15,12 @@ enum ReminderScheduler {
         return date.formatted(date: .omitted, time: .shortened)
     }
 
-    static func schedule(_ item: Assessment, subject: Subject) {
-        cancel(item)
-        guard let daysBefore = item.reminderDaysBefore, !item.isCompleted else { return }
-
-        let title = "\(subject.name) \(item.type.rawValue.lowercased())"
-        let early = daysBefore == 1
-            ? "\(item.title) is due tomorrow."
-            : "\(item.title) is due in \(daysBefore) days."
-        post(item, daysBefore: daysBefore, id: item.id.uuidString, title: title, body: early)
-        // A second nudge on the morning it is due.
-        if daysBefore > 0 {
-            post(item, daysBefore: 0, id: item.id.uuidString + "-today", title: title,
-                 body: "\(item.title) is due today.")
-        }
-    }
-
-    private static func post(_ item: Assessment, daysBefore: Int, id: String, title: String, body: String) {
-        let calendar = Calendar.current
-        guard let day = calendar.date(byAdding: .day, value: -daysBefore,
-                                      to: calendar.startOfDay(for: item.dueDate)),
-              let fireDate = calendar.date(bySettingHour: reminderHour, minute: 0, second: 0, of: day),
-              fireDate > Date() else { return }
-
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body
-        content.sound = .default
-
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: fireDate)
-        let trigger = UNCalendarNotificationTrigger(dateMatching: parts, repeats: false)
-        add(UNNotificationRequest(identifier: id, content: content, trigger: trigger))
-    }
-
-    static func cancel(_ item: Assessment) {
-        UNUserNotificationCenter.current()
-            .removePendingNotificationRequests(withIdentifiers: [item.id.uuidString,
-                                                                  item.id.uuidString + "-today"])
-    }
+    // Assessment, class, review, revision and summary reminders are planned
+    // together in NotificationPlan and scheduled by NotificationSync, so
+    // they stay within iOS's limit of 64 waiting notifications.
 
     // ---- Focus timer ----
+    // Scheduled on its own, in the slot NotificationPlan keeps free for it.
     static let timerID = "focusTimer"
 
     static func scheduleTimerEnd(after seconds: TimeInterval, isFocus: Bool) {

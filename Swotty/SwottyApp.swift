@@ -10,7 +10,8 @@ let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionS
 // MARK: - App launcher
 @main
 struct SwottyApp: App {
-    @StateObject private var store = StudyStore()
+    @StateObject private var store: StudyStore
+    @StateObject private var focusTimer: FocusTimer
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appearance") private var appearance: AppearanceMode = .dark
     @AppStorage("accentColour") private var accent: SubjectColour = .gold
@@ -18,6 +19,11 @@ struct SwottyApp: App {
     init() {
         Theme.configureAppearance()
         Self.migrateTheme()
+        // The Focus timer adds finished study time to the store, so it's
+        // made here with the store rather than inside the Focus tab.
+        let store = StudyStore()
+        _store = StateObject(wrappedValue: store)
+        _focusTimer = StateObject(wrappedValue: FocusTimer(store: store))
     }
 
     // The navy & gold redesign makes gold the default accent. Anyone still on the
@@ -35,12 +41,17 @@ struct SwottyApp: App {
         WindowGroup {
             ContentView()
                 .environmentObject(store)
+                .environmentObject(focusTimer)
                 .preferredColorScheme(appearance.colorScheme)
                 .tint(accent.color)            // buttons, toggles, tab bar
                 .onChange(of: scenePhase) { phase in
                     // Week A / Week B reminders are planned a fortnight ahead,
                     // so top them up whenever the app comes back to the front.
                     if phase == .active {
+                        // A focus block may have ended while the app was away.
+                        focusTimer.catchUp()
+                        // Re-plans every reminder, so ones that didn't fit under
+                        // iOS's limit move in as earlier ones go off.
                         store.refreshClassReminders()
                     } else if phase == .background {
                         // Make sure the widget has the latest timetable when leaving the app.

@@ -9,27 +9,28 @@ struct FocusTimerView: View {
     @AppStorage("focusMinutes") private var focusMinutes = 25
     @AppStorage("breakMinutes") private var breakMinutes = 5
 
-    @State private var isBreak = false
-    @State private var endDate: Date? = nil                 // set while running
-    @State private var pausedRemaining: TimeInterval? = nil // set while paused
+    // The timer itself lives in FocusTimer, so it keeps going (and is
+    // saved) when this tab isn't showing or iOS closes the app.
+    @EnvironmentObject private var timer: FocusTimer
     @State private var now = Date()
-    @State private var linkedItemID: UUID? = nil
-    @State private var sessionsDone = 0
 
     // Ticks twice a second to update the clock.
     private let ticker = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
-    private var isRunning: Bool { endDate != nil }
-    private var isIdle: Bool { endDate == nil && pausedRemaining == nil }
+    private var isRunning: Bool { timer.isRunning }
+    private var isIdle: Bool { timer.isIdle }
+    private var isBreak: Bool { timer.isBreak }
+    private var sessionsDone: Int { timer.sessionsDone }
 
+    // Length of the block on screen: as it was started, or the
+    // current setting when nothing has started yet.
     private var phaseLength: TimeInterval {
-        Double(isBreak ? breakMinutes : focusMinutes) * 60
+        let minutes = isIdle ? (isBreak ? breakMinutes : focusMinutes) : timer.session.phaseMinutes
+        return Double(minutes) * 60
     }
 
     private var remaining: TimeInterval {
-        if let endDate { return max(0, endDate.timeIntervalSince(now)) }
-        if let pausedRemaining { return pausedRemaining }
-        return phaseLength
+        timer.session.remaining(at: now, idleLength: phaseLength)
     }
 
     private var progress: Double {
@@ -40,7 +41,11 @@ struct FocusTimerView: View {
     private var phaseColor: Color { isBreak ? Theme.emerald : Theme.gold }
 
     private var upcomingItems: [Assessment] {
-        store.items.filter { !$0.isCompleted }.sorted { $0.dueDate < $1.dueDate }
+        // The linked task stays in the list even once it's ticked off,
+        // since the choice is now remembered between launches.
+        store.items
+            .filter { !$0.isCompleted || $0.id == timer.linkedItemID }
+            .sorted { $0.dueDate < $1.dueDate }
     }
 
     private var timeText: String {
@@ -62,10 +67,17 @@ struct FocusTimerView: View {
             }
             .background(Theme.background)
             .navigationTitle("Focus")
+            .onAppear {
+                now = Date()
+                // Forget a linked task that has since been deleted.
+                if let id = timer.linkedItemID, !store.items.contains(where: { $0.id == id }) {
+                    timer.linkedItemID = nil
+                }
+            }
             .onReceive(ticker) { time in
                 now = time
-                if let endDate, time >= endDate {
-                    finishPhase(countTime: true)
+                if let endDate = timer.session.endDate, time >= endDate {
+                    withAnimation { timer.catchUp(now: time) }
                 }
             }
         }
@@ -106,7 +118,7 @@ struct FocusTimerView: View {
                     .controlSize(.large)
                     .disabled(isIdle)
 
-                Button(isBreak ? "Skip break" : "Skip") { finishPhase(countTime: false) }
+                Button(isBreak ? "Skip break" : "Skip") { withAnimation { timer.skip() } }
                     .buttonStyle(.bordered)
                     .controlSize(.large)
             }
@@ -126,7 +138,7 @@ struct FocusTimerView: View {
             Text("Studying for")
                 .font(.headline)
 
-            Picker("Studying for", selection: $linkedItemID) {
+            Picker("Studying for", selection: $timer.linkedItemID) {
                 Text("Nothing in particular").tag(UUID?.none)
                 ForEach(upcomingItems) { item in
                     Text("\(store.subject(for: item).name): \(item.title)")
@@ -135,7 +147,7 @@ struct FocusTimerView: View {
             }
             .pickerStyle(.menu)
 
-            if let id = linkedItemID, let item = store.items.first(where: { $0.id == id }) {
+            if let id = timer.linkedItemID, let item = store.items.first(where: { $0.id == id }) {
                 Text("Studied so far: \(formatMinutes(item.studyMinutes))")
                     .font(.subheadline)
             }
@@ -165,33 +177,16 @@ struct FocusTimerView: View {
 
     // ---- Timer controls ----
     private func start() {
-        let length = pausedRemaining ?? phaseLength
         now = Date()
-        endDate = now.addingTimeInterval(length)
-        pausedRemaining = nil
-        ReminderScheduler.scheduleTimerEnd(after: length, isFocus: !isBreak)
+        timer.start(focusMinutes: focusMinutes, breakMinutes: breakMinutes, now: now)
     }
 
     private func pause() {
-        pausedRemaining = remaining
-        endDate = nil
-        ReminderScheduler.cancelTimer()
+        now = Date()
+        timer.pause(now: now)
     }
 
     private func reset() {
-        endDate = nil
-        pausedRemaining = nil
-        ReminderScheduler.cancelTimer()
-    }
-
-    private func finishPhase(countTime: Bool) {
-        if countTime && !isBreak {
-            sessionsDone += 1
-            if let id = linkedItemID {
-                store.addStudyMinutes(focusMinutes, to: id)
-            }
-        }
-        reset()
-        withAnimation { isBreak.toggle() }
+        timer.reset()
     }
 }
